@@ -6,13 +6,14 @@
     out = down(h) + s_d * B_d(A_d(drop(h)))
 
 Written with separate ops, the LoRA adds, dropout, SiLU and the multiply each read and
-write the same [M, N] tensors again. Here every large tensor is written once and read
-once by four kernels:
+write the same [M, N] tensors again. Here four kernels do almost all of that, each in
+one pass over the large tensors:
   - _drop_project_kernel   dropout and the product with A, only when dropout is on
   - _swiglu_fwd_kernel     both LoRA adds, SiLU and the multiply
   - _swiglu_bwd_kernel     the backward of that and three LoRA gradients
   - _input_grad_kernel     dx and the other two LoRA gradients
-The matmuls with the frozen weights stay on cuBLAS.
+The matmuls with the frozen weights stay on cuBLAS, and so do the LoRA add of down
+(addmm_) and the other products with the small LoRA matrices.
 
 A dropout mask is computed from the seed and the position. So no mask is ever stored,
 and the backward sees the same one as the forward.
@@ -686,8 +687,9 @@ def lora_swiglu(
     *_lora            (A [R, K_in], B [K_out, R]), fp32 or bf16, rank 1 to 128
     scale             LoRA scale, one number or one each for gate, up and down
     dropout, seed     LoRA dropout. The same seed gives the same masks. None draws one
-    recompute         keep only x for the backward. Slower, but like gradient
-                      checkpointing it holds almost no memory
+                      from the CPU generator of torch
+    recompute         keep only x and the small LoRA products for the backward. Slower,
+                      but like gradient checkpointing it holds almost no memory
     """
     K, N = x.shape[-1], gate.shape[0]
     frozen = ((gate, (N, K)), (up, (N, K)), (down, (K, N)))

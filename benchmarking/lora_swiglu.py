@@ -23,9 +23,7 @@ def torch_mlp(x, weights, loras, scale, dropout, addmm):
         base, low = F.linear(x, w), F.linear(F.dropout(x, dropout), a)
         if not addmm:
             return base + F.linear(low, b) * scale
-        flat = base.view(-1, base.shape[-1])
-        out = torch.addmm(flat, low.view(-1, low.shape[-1]), b.t(), alpha=scale)
-        return out.view(base.shape)
+        return base.addmm_(low, b.t(), alpha=scale)
 
     gate, up, down = zip(weights, loras)
     return layer(F.silu(layer(x, *gate)) * layer(x, *up), *down)
@@ -58,17 +56,22 @@ def main():
     def plain(addmm):
         return lambda x: torch_mlp(x, weights, loras, s, d, addmm)
 
+    def ckpt(fn):
+        return lambda x: checkpoint(fn, x, use_reentrant=False)
+
     def fused(recompute):
         kw = dict(scale=s, dropout=d, recompute=recompute)
         return lambda x: lora_swiglu(x, *weights, *loras, **kw)
 
+    # torch.compile goes around the checkpoint, that is the faster order
+    addmm = plain(True)
     variants = {
         "PyTorch, matmul + scale + add": plain(False),
-        "PyTorch, torch.addmm": plain(True),
+        "PyTorch, addmm": addmm,
+        "PyTorch, addmm, torch.compile": torch.compile(addmm),
         "lora_swiglu": fused(False),
-        "PyTorch, torch.addmm, checkpointing": lambda x: checkpoint(
-            plain(True), x, use_reentrant=False
-        ),
+        "PyTorch, addmm, checkpointing": ckpt(addmm),
+        "PyTorch, addmm, checkpointing, torch.compile": torch.compile(ckpt(addmm)),
         "lora_swiglu, recompute=True": fused(True),
     }
 
@@ -96,13 +99,15 @@ def main():
     print("| :--- | ---: | ---: | ---: |")
     first = statistics.median(times["PyTorch, matmul + scale + add"])
     for k, fn in variants.items():
-        y = x.clone().requires_grad_()
+        leaf = x.clone().requires_grad_()
         before = torch.cuda.memory_allocated()
+        y = leaf.clone()  # goes away after the forward, unless the backward needs it
         out = fn(y)
+        del y
         kept = (torch.cuda.memory_allocated() - before - out.nbytes) / 2**20
         ms = statistics.median(times[k])
         print(f"| {k} | {ms:.2f} | {first / ms:.2f}x | {kept:.0f} |")
-        del y, out
+        del leaf, out
 
 
 if __name__ == "__main__":
