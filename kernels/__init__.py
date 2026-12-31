@@ -2,6 +2,7 @@
 from . import blocksparse
 from .cross_entropy import _cross_entropy, cross_entropy
 from .flash_attention import attention
+from .lora_swiglu import lora_swiglu
 from .matmul import _matmul, get_higher_dtype, matmul
 from .topology_sparse_attention import (
     build_dense_causal_block_schedule,
@@ -28,5 +29,6 @@ __all__ = [
     "build_topology_block_schedule",
     "dense_masked_attention",
     "get_higher_dtype",
+    "lora_swiglu",
     "scheduled_attention",
 ]
